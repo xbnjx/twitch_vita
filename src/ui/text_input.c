@@ -192,7 +192,7 @@ int ui_text_input_ex2(const char *title, const char *initial,
                       UiTextInputBgFn post_fn,
                       void *arg) {
     if (!out || out_max < 2) return -1;
-    if (!title) title = kick_is_en() ? "Enter text" : "Ingresar texto";
+    if (!title) title = vt_str(S_TV_ENTER_TEXT);
 
     utf8_to_utf16(initial ? initial : "", g_ime_initial,
                   sizeof(g_ime_initial) / sizeof(g_ime_initial[0]));

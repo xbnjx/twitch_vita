@@ -83,6 +83,7 @@ add_executable(${PROJECT_NAME}
   src/media/remote_stream.c
   src/media/hls.c
   src/ui/ui.c
+  src/ui/text_shape.c
   src/ui/touch.c
   src/ui/text_input.c
   src/ui/thumbs.c
@@ -102,6 +103,16 @@ add_executable(${PROJECT_NAME}
   src/ui/strings_de.c
   src/ui/strings_it.c
   src/ui/strings_fr.c
+  src/ui/strings_zh_hans.c
+  src/ui/strings_zh_hant.c
+  src/ui/strings_hi.c
+  src/ui/strings_ja.c
+  src/ui/strings_ko.c
+  src/ui/strings_ar.c
+  src/ui/strings_bn.c
+  src/ui/strings_ru.c
+  src/ui/strings_id.c
+  src/ui/strings_ur.c
 )
 
 target_include_directories(${PROJECT_NAME} PRIVATE
@@ -157,6 +168,10 @@ vita_create_vpk(Twitch.vpk ${VITA_TITLEID} ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT
   FILE assets/fonts/EMOJI-LICENSE.txt licenses/EMOJI-LICENSE.txt
   FILE assets/fonts/font.ttf font.ttf
   FILE assets/fonts/emoji.ttf emoji.ttf
+  FILE assets/fonts/font_cjk.ttc font_cjk.ttc
+  FILE assets/fonts/font_arabic.ttf font_arabic.ttf
+  FILE assets/fonts/font_devanagari.ttf font_devanagari.ttf
+  FILE assets/fonts/font_bengali.ttf font_bengali.ttf
   FILE assets/icons/twitch.png twitch.png
   FILE assets/icons/btn_cross.png btn_cross.png
   FILE assets/icons/btn_circle.png btn_circle.png

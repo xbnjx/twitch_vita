@@ -71,9 +71,7 @@ void player_screen_run(const KickStream *stream) {
 
     /* Enforce 47h:59m:59s VOD limit */
     if (!stream->is_live && !stream->is_clip && stream->duration_ms > MAX_VOD_DURATION_MS) {
-        vt_ui_toast(kick_tr("No se puede reproducir este VOD porque supera el limite del reproductor",
-                            "Cannot play this VOD because it exceeds the player limit",
-                            "Nao e possivel reproduzir este VOD pois excede o limite do player"),
+        vt_ui_toast(vt_str(S_TV_VOD_LIMIT_ERR),
                     stream->username, 120);
         return;
     }
@@ -105,7 +103,7 @@ void player_screen_run(const KickStream *stream) {
         .result = -1
     };
 
-    vt_ui_run_task(kick_tr("Cargando...", "Loading...", "Carregando..."), open_task_fn, &task, &cancel);
+    vt_ui_run_task(vt_str(S_TV_LOADING_DOTS), open_task_fn, &task, &cancel);
     if (cancel || !player || task.result < 0) {
         if (!cancel) {
             vt_ui_toast("No se pudo reproducir el contenido", stream->username, 90);
@@ -123,9 +121,7 @@ void player_screen_run(const KickStream *stream) {
             vt_decoder_destroy(player);
             player = NULL;
             player_source_term(&sources[current_source_idx]);
-            vt_ui_toast(kick_tr("No se puede reproducir este VOD porque supera el limite del reproductor",
-                                "Cannot play this VOD because it exceeds the player limit",
-                                "Nao e possivel reproduzir este VOD pois excede o limite do player"),
+            vt_ui_toast(vt_str(S_TV_VOD_LIMIT_ERR),
                         stream->username, 120);
             return;
         }
@@ -258,7 +254,7 @@ void player_screen_run(const KickStream *stream) {
                 is_scrubbing = 0;
                 scrub_releasing = 0;
                 SeekTask stask = { .player = player, .target_ms = seek_target, .result = -1 };
-                vt_ui_run_task(kick_tr("Cargando...", "Loading...", "Carregando..."), seek_task_fn, &stask, &cancel);
+                vt_ui_run_task(vt_str(S_TV_LOADING_DOTS), seek_task_fn, &stask, &cancel);
                 ui_touch_reset();
                 if (cancel) break;
                 last_hud_active_us = sceKernelGetProcessTimeWide();
@@ -275,11 +271,11 @@ void player_screen_run(const KickStream *stream) {
                     /* Follow / Unfollow button (top: x 505..665, y 12..52) - only if not own channel */
                     else if (!is_me && ev.x >= 505 && ev.x <= 665 && ev.y >= 12 && ev.y <= 52) {
                         if (!kick_auth_is_logged_in()) {
-                            vt_ui_toast(kick_tr("Inicia sesión para seguir", "Sign in to follow", "Inicie sessão para seguir"), stream->username, 60);
+                            vt_ui_toast(vt_str(S_TV_SIGNIN_TO_FOLLOW), stream->username, 60);
                         } else if (!is_following) {
                             kick_api_follow_channel_async(follow_slug);
                             is_following = 1;
-                            vt_ui_toast(kick_tr("Siguiendo a", "Following", "Seguindo"), stream->username, 45);
+                            vt_ui_toast(vt_str(S_TV_FOLLOWING_USER), stream->username, 45);
 
                             /* Reconnect stream to refresh session state (only for live streams) */
                             if (stream->is_live) {
@@ -292,7 +288,7 @@ void player_screen_run(const KickStream *stream) {
                                 task.start_position_ms = 0;
                                 task.start_paused = 0;
                                 task.result = -1;
-                                vt_ui_run_task(kick_tr("Cargando...", "Loading...", "Carregando..."), open_task_fn, &task, &cancel);
+                                vt_ui_run_task(vt_str(S_TV_LOADING_DOTS), open_task_fn, &task, &cancel);
                                 if (cancel || !player || task.result < 0) {
                                     player_source_term(&sources[current_source_idx]);
                                     return;
@@ -302,7 +298,7 @@ void player_screen_run(const KickStream *stream) {
                         } else {
                             kick_api_unfollow_channel_async(follow_slug);
                             is_following = 0;
-                            vt_ui_toast(kick_tr("Dejaste de seguir a", "Unfollowed", "Deixou de seguir"), stream->username, 45);
+                            vt_ui_toast(vt_str(S_TV_UNFOLLOWED), stream->username, 45);
 
                             /* Reconnect stream to refresh session state (only for live streams) */
                             if (stream->is_live) {
@@ -315,7 +311,7 @@ void player_screen_run(const KickStream *stream) {
                                 task.start_position_ms = 0;
                                 task.start_paused = 0;
                                 task.result = -1;
-                                vt_ui_run_task(kick_tr("Cargando...", "Loading...", "Carregando..."), open_task_fn, &task, &cancel);
+                                vt_ui_run_task(vt_str(S_TV_LOADING_DOTS), open_task_fn, &task, &cancel);
                                 if (cancel || !player || task.result < 0) {
                                     player_source_term(&sources[current_source_idx]);
                                     return;
@@ -347,14 +343,14 @@ void player_screen_run(const KickStream *stream) {
                         task.start_position_ms = 0;
                         task.start_paused = 0;
                         task.result = -1;
-                        vt_ui_run_task(kick_tr("Recargando señal...", "Reloading stream...", "Recarregando sinal..."), open_task_fn, &task, &cancel);
+                        vt_ui_run_task(vt_str(S_TV_RELOADING_STREAM), open_task_fn, &task, &cancel);
                         if (cancel || !player || task.result < 0) {
-                            if (!cancel) vt_ui_toast(kick_tr("Error al recargar stream", "Error reloading stream", "Erro ao recarregar stream"), stream->username, 60);
+                            if (!cancel) vt_ui_toast(vt_str(S_TV_ERR_RELOAD_STREAM), stream->username, 60);
                             player_source_term(&sources[current_source_idx]);
                             return;
                         }
                         last_hud_active_us = sceKernelGetProcessTimeWide();
-                        vt_ui_toast(kick_tr("Señal recargada", "Stream reloaded", "Sinal recarregado"), stream->username, 40);
+                        vt_ui_toast(vt_str(S_TV_STREAM_RELOADED), stream->username, 40);
                     }
                     /* VOD Center play/pause (x 420..540, y 210..330) */
                     else if (!stream->is_live && ev.x >= 420 && ev.x <= 540 && ev.y >= 210 && ev.y <= 330) {
@@ -420,13 +416,13 @@ void player_screen_run(const KickStream *stream) {
                         if (current_quality == 720) snprintf(qmsg, sizeof qmsg, "Reconectando en HD...");
                         else snprintf(qmsg, sizeof qmsg, "Reconectando en %dp...", current_quality);
                     } else {
-                        if (current_quality == 720) snprintf(qmsg, sizeof qmsg, kick_tr("Cambiando a HD...", "Switching to HD...", "Mudando para HD..."));
-                        else snprintf(qmsg, sizeof qmsg, kick_tr("Cambiando a %dp...", "Switching to %dp...", "Mudando para %dp..."), current_quality);
+                        if (current_quality == 720) snprintf(qmsg, sizeof qmsg, "%s", vt_str(S_TV_SWITCHING_HD));
+                        else snprintf(qmsg, sizeof qmsg, vt_str(S_TV_SWITCHING_RES_FMT), current_quality);
                     }
 
                     vt_ui_run_task(qmsg, open_task_fn, &task, &cancel);
                     if (cancel || !player || task.result < 0) {
-                        if (!cancel) vt_ui_toast(kick_tr("Error al cambiar resolución", "Error changing resolution", "Erro ao mudar resolução"), stream->username, 60);
+                        if (!cancel) vt_ui_toast(vt_str(S_TV_ERR_CHANGE_RES), stream->username, 60);
                         player_source_term(&sources[current_source_idx]);
                         return;
                     }
@@ -442,11 +438,11 @@ void player_screen_run(const KickStream *stream) {
                 hud_visible = 1;
                 last_hud_active_us = now_us;
                 if (!kick_auth_is_logged_in()) {
-                    vt_ui_toast(kick_tr("Inicia sesión para seguir", "Sign in to follow", "Inicie sessão para seguir"), stream->username, 60);
+                    vt_ui_toast(vt_str(S_TV_SIGNIN_TO_FOLLOW), stream->username, 60);
                 } else if (!is_following) {
                     kick_api_follow_channel_async(follow_slug);
                     is_following = 1;
-                    vt_ui_toast(kick_tr("Siguiendo a", "Following", "Seguindo"), stream->username, 45);
+                    vt_ui_toast(vt_str(S_TV_FOLLOWING_USER), stream->username, 45);
 
                     /* Reconnect stream to refresh session state (only for live streams) */
                     if (stream->is_live) {
@@ -459,7 +455,7 @@ void player_screen_run(const KickStream *stream) {
                         task.start_position_ms = 0;
                         task.start_paused = 0;
                         task.result = -1;
-                        vt_ui_run_task(kick_tr("Cargando...", "Loading...", "Carregando..."), open_task_fn, &task, &cancel);
+                        vt_ui_run_task(vt_str(S_TV_LOADING_DOTS), open_task_fn, &task, &cancel);
                         if (cancel || !player || task.result < 0) {
                             player_source_term(&sources[current_source_idx]);
                             return;
@@ -469,7 +465,7 @@ void player_screen_run(const KickStream *stream) {
                 } else {
                     kick_api_unfollow_channel_async(follow_slug);
                     is_following = 0;
-                    vt_ui_toast(kick_tr("Dejaste de seguir a", "Unfollowed", "Deixou de seguir"), stream->username, 45);
+                    vt_ui_toast(vt_str(S_TV_UNFOLLOWED), stream->username, 45);
 
                     /* Reconnect stream to refresh session state (only for live streams) */
                     if (stream->is_live) {
@@ -482,7 +478,7 @@ void player_screen_run(const KickStream *stream) {
                         task.start_position_ms = 0;
                         task.start_paused = 0;
                         task.result = -1;
-                        vt_ui_run_task(kick_tr("Cargando...", "Loading...", "Carregando..."), open_task_fn, &task, &cancel);
+                        vt_ui_run_task(vt_str(S_TV_LOADING_DOTS), open_task_fn, &task, &cancel);
                         if (cancel || !player || task.result < 0) {
                             player_source_term(&sources[current_source_idx]);
                             return;
@@ -497,7 +493,7 @@ void player_screen_run(const KickStream *stream) {
                     paused = 0;
                     vt_decoder_set_paused(player, 0);
                     SeekTask stask = { .player = player, .target_ms = 0, .result = -1 };
-                    vt_ui_run_task(kick_tr("Cargando...", "Loading...", "Carregando..."), seek_task_fn, &stask, &cancel);
+                    vt_ui_run_task(vt_str(S_TV_LOADING_DOTS), seek_task_fn, &stask, &cancel);
                     ui_touch_reset();
                     if (cancel) break;
                     last_hud_active_us = sceKernelGetProcessTimeWide();
@@ -527,7 +523,7 @@ void player_screen_run(const KickStream *stream) {
                     }
                     if (dur_ms > 0 && seek_target > dur_ms) seek_target = dur_ms;
                     SeekTask stask = { .player = player, .target_ms = seek_target, .result = -1 };
-                    vt_ui_run_task(kick_tr("Cargando...", "Loading...", "Carregando..."), seek_task_fn, &stask, &cancel);
+                    vt_ui_run_task(vt_str(S_TV_LOADING_DOTS), seek_task_fn, &stask, &cancel);
                     ui_touch_reset();
                     if (cancel) break;
                     hud_visible = 1;
@@ -545,14 +541,14 @@ void player_screen_run(const KickStream *stream) {
                 task.start_position_ms = 0;
                 task.start_paused = 0;
                 task.result = -1;
-                vt_ui_run_task(kick_tr("Recargando señal...", "Reloading stream...", "Recarregando sinal..."), open_task_fn, &task, &cancel);
+                vt_ui_run_task(vt_str(S_TV_RELOADING_STREAM), open_task_fn, &task, &cancel);
                 if (cancel || !player || task.result < 0) {
-                    if (!cancel) vt_ui_toast(kick_tr("Error al recargar stream", "Error reloading stream", "Erro ao recarregar stream"), stream->username, 60);
+                    if (!cancel) vt_ui_toast(vt_str(S_TV_ERR_RELOAD_STREAM), stream->username, 60);
                     player_source_term(&sources[current_source_idx]);
                     return;
                 }
                 last_hud_active_us = sceKernelGetProcessTimeWide();
-                vt_ui_toast(kick_tr("Señal recargada", "Stream reloaded", "Sinal recarregado"), stream->username, 40);
+                vt_ui_toast(vt_str(S_TV_STREAM_RELOADED), stream->username, 40);
                 hud_visible = 1;
             }
 
@@ -589,7 +585,7 @@ void player_screen_run(const KickStream *stream) {
             vt_ui_rect(mx, my, mw, mh, VT_COLOR_SURFACE);
             vt_ui_rect(mx, my, 4, mh, VT_COLOR_ACCENT);
             vt_ui_text(mx + 25, my + 20, VT_COLOR_ACCENT, 1.0f,
-                       kick_tr("Seleccionar Calidad", "Select Quality", "Selecionar Qualidade"));
+                       vt_str(S_TV_SELECT_QUALITY));
 
             static const char *labels[] = { "HD", "360p", "240p", "144p" };
             for (int i = 0; i < QUALITY_OPTION_COUNT; i++) {
@@ -621,7 +617,7 @@ void player_screen_run(const KickStream *stream) {
             }
 
             /* Exit Button (Circle icon + "Salir") at top right */
-            const char *exit_txt = kick_tr("Salir", "Exit", "Sair");
+            const char *exit_txt = vt_str(S_TV_EXIT);
             int etw = vt_ui_text_width(0.85f, exit_txt);
             float cir_sz = 18.0f;
             float cir_w = vt_ui_btn_icon_width(VT_BTN_CIRCLE, cir_sz);
@@ -668,7 +664,7 @@ void player_screen_run(const KickStream *stream) {
                 if (is_following) {
                     vt_ui_rect(fbx, fby, fbw, fbh, VT_COLOR_SURFACE);
                     vt_ui_rect(fbx, fby, 3, fbh, VT_COLOR_ACCENT);
-                    const char *fol_txt = kick_tr("Siguiendo", "Following", "Seguindo");
+                    const char *fol_txt = vt_str(S_TV_FOLLOWING);
                     int ftw = vt_ui_text_width(0.82f, fol_txt);
                     int tot = (int)sq_w + 6 + ftw;
                     int sx = fbx + (fbw - tot) / 2;
@@ -676,7 +672,7 @@ void player_screen_run(const KickStream *stream) {
                     vt_ui_text(sx + (int)sq_w + 6, fby + 9, VT_COLOR_ACCENT, 0.82f, fol_txt);
                 } else {
                     vt_ui_rect(fbx, fby, fbw, fbh, VT_COLOR_ACCENT);
-                    const char *fol_txt = kick_tr("Seguir", "Follow", "Seguir");
+                    const char *fol_txt = vt_str(S_TV_FOLLOW);
                     int ftw = vt_ui_text_width(0.85f, fol_txt);
                     int tot = (int)sq_w + 6 + ftw;
                     int sx = fbx + (fbw - tot) / 2;

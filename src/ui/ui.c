@@ -1,12 +1,16 @@
 /* Kick Vita — vita2d runtime, font and small draw helpers. */
 #include "ui/strings.h"
+#include "ui/text_shape.h"
 #include "ui/ui.h"
 
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <psp2/ctrl.h>
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/power.h>
 #include <psp2/rtc.h>
@@ -41,23 +45,49 @@ typedef enum {
 } VtFontSlot;
 static const int g_font_px[VT_FONT_COUNT] = { 14, 18, 21, 36 };
 static vita2d_font *g_fonts[VT_FONT_COUNT];
-/* Second family for emoji, loaded on demand — see emoji_font() below. */
-static vita2d_font *g_emoji[VT_FONT_COUNT];
-static char g_emoji_failed[VT_FONT_COUNT];
+
+/* Extra font families loaded lazily on demand and shared in RAM via
+ * vita2d_load_font_mem() so multi-size atlases do not duplicate file buffers. */
+typedef enum {
+    VT_FAM_MAIN = 0,
+    VT_FAM_EMOJI,
+    VT_FAM_CJK,
+    VT_FAM_ARABIC,
+    VT_FAM_DEVANAGARI,
+    VT_FAM_BENGALI,
+    VT_FAM_COUNT
+} VtFontFamily;
+
+static const char *const g_extra_paths[VT_FAM_COUNT] = {
+    [VT_FAM_MAIN] = "app0:font.ttf",
+    [VT_FAM_EMOJI] = "app0:emoji.ttf",
+    [VT_FAM_CJK] = "app0:font_cjk.ttc",
+    [VT_FAM_ARABIC] = "app0:font_arabic.ttf",
+    [VT_FAM_DEVANAGARI] = "app0:font_devanagari.ttf",
+    [VT_FAM_BENGALI] = "app0:font_bengali.ttf",
+};
+
+static vita2d_font *g_extra_fonts[VT_FAM_COUNT][VT_FONT_COUNT];
+static char g_extra_failed[VT_FAM_COUNT][VT_FONT_COUNT];
+static void *g_font_mem[VT_FAM_COUNT];
+static unsigned int g_font_mem_size[VT_FAM_COUNT];
+static char g_font_mem_failed[VT_FAM_COUNT];
 
 /* FreeType faces used only to ask which code points a font can draw;
  * vita2d keeps its own faces for the actual rendering. See glyph_source(). */
 static FT_Library g_ft;
-static FT_Face g_face_main, g_face_emoji;
+static FT_Face g_faces[VT_FAM_COUNT];
 
 static void open_coverage_faces(void) {
     if (FT_Init_FreeType(&g_ft) != 0) { g_ft = NULL; return; }
-    if (FT_New_Face(g_ft, "app0:font.ttf", 0, &g_face_main) != 0)
-        g_face_main = NULL;
-    if (FT_New_Face(g_ft, "app0:emoji.ttf", 0, &g_face_emoji) != 0)
-        g_face_emoji = NULL;
-    vt_log("ui: coverage faces main=%d emoji=%d", g_face_main != NULL,
-           g_face_emoji != NULL);
+    for (int i = 0; i < VT_FAM_COUNT; i++) {
+        if (FT_New_Face(g_ft, g_extra_paths[i], 0, &g_faces[i]) != 0)
+            g_faces[i] = NULL;
+    }
+    vt_log("ui: coverage faces main=%d emoji=%d cjk=%d ar=%d hi=%d bn=%d",
+           g_faces[VT_FAM_MAIN] != NULL, g_faces[VT_FAM_EMOJI] != NULL,
+           g_faces[VT_FAM_CJK] != NULL, g_faces[VT_FAM_ARABIC] != NULL,
+           g_faces[VT_FAM_DEVANAGARI] != NULL, g_faces[VT_FAM_BENGALI] != NULL);
 }
 
 /* Kept only as a fallback: if the bundled TTF cannot be loaded the app still
@@ -194,14 +224,24 @@ void vt_ui_term(void) {
     for (int i = 0; i < VT_FONT_COUNT; i++) {
         if (g_fonts[i]) vita2d_free_font(g_fonts[i]);
         g_fonts[i] = NULL;
-        if (g_emoji[i]) vita2d_free_font(g_emoji[i]);
-        g_emoji[i] = NULL;
+        for (int f = 0; f < VT_FAM_COUNT; f++) {
+            if (g_extra_fonts[f][i]) vita2d_free_font(g_extra_fonts[f][i]);
+            g_extra_fonts[f][i] = NULL;
+        }
+    }
+    for (int f = 0; f < VT_FAM_COUNT; f++) {
+        if (g_font_mem[f]) {
+            free(g_font_mem[f]);
+            g_font_mem[f] = NULL;
+            g_font_mem_size[f] = 0;
+        }
+        if (g_faces[f]) {
+            FT_Done_Face(g_faces[f]);
+            g_faces[f] = NULL;
+        }
     }
     if (g_pgf) vita2d_free_pgf(g_pgf);
     g_pgf = NULL;
-    if (g_face_main) FT_Done_Face(g_face_main);
-    if (g_face_emoji) FT_Done_Face(g_face_emoji);
-    g_face_main = g_face_emoji = NULL;
     if (g_ft) FT_Done_FreeType(g_ft);
     g_ft = NULL;
 }
@@ -218,15 +258,59 @@ void vt_ui_term(void) {
  *
  * Loaded lazily per size — the file is ~2 MB and each instance keeps its own
  * face, so sizes that never meet an emoji never pay for one. */
-static vita2d_font *emoji_font(VtFontSlot s) {
-    if (!g_emoji[s] && !g_emoji_failed[s]) {
-        g_emoji[s] = vita2d_load_font_file("app0:emoji.ttf");
-        if (!g_emoji[s]) {
-            g_emoji_failed[s] = 1;
-            vt_log("ui: emoji.ttf could NOT be loaded");
+static int load_family_mem(VtFontFamily fam) {
+    if (g_font_mem[fam]) return 1;
+    if (g_font_mem_failed[fam]) return 0;
+    SceUID fd = sceIoOpen(g_extra_paths[fam], SCE_O_RDONLY, 0);
+    if (fd < 0) {
+        g_font_mem_failed[fam] = 1;
+        vt_log("ui: could not open %s", g_extra_paths[fam]);
+        return 0;
+    }
+    SceOff sz = sceIoLseek(fd, 0, SCE_SEEK_END);
+    sceIoLseek(fd, 0, SCE_SEEK_SET);
+    if (sz <= 0 || sz > 32 * 1024 * 1024) {
+        sceIoClose(fd);
+        g_font_mem_failed[fam] = 1;
+        return 0;
+    }
+    void *buf = malloc((size_t)sz);
+    if (!buf) {
+        sceIoClose(fd);
+        g_font_mem_failed[fam] = 1;
+        return 0;
+    }
+    size_t total = 0;
+    while (total < (size_t)sz) {
+        int r = sceIoRead(fd, (char *)buf + total, (SceSize)((size_t)sz - total));
+        if (r <= 0) break;
+        total += (size_t)r;
+    }
+    sceIoClose(fd);
+    if (total != (size_t)sz) {
+        free(buf);
+        g_font_mem_failed[fam] = 1;
+        return 0;
+    }
+    g_font_mem[fam] = buf;
+    g_font_mem_size[fam] = (unsigned int)sz;
+    vt_log("ui: loaded %s (%u bytes)", g_extra_paths[fam], g_font_mem_size[fam]);
+    return 1;
+}
+
+static vita2d_font *family_font(VtFontFamily fam, VtFontSlot s) {
+    if (fam == VT_FAM_MAIN) return g_fonts[s];
+    if (fam <= VT_FAM_MAIN || fam >= VT_FAM_COUNT) return g_fonts[s];
+    if (!g_extra_fonts[fam][s] && !g_extra_failed[fam][s]) {
+        if (load_family_mem(fam)) {
+            g_extra_fonts[fam][s] = vita2d_load_font_mem(g_font_mem[fam], g_font_mem_size[fam]);
+        }
+        if (!g_extra_fonts[fam][s]) {
+            g_extra_failed[fam][s] = 1;
+            vt_log("ui: %s font slot %d failed", g_extra_paths[fam], (int)s);
         }
     }
-    return g_emoji[s];
+    return g_extra_fonts[fam][s] ? g_extra_fonts[fam][s] : g_fonts[s];
 }
 
 /* Decodes one UTF-8 sequence. Returns its byte length (1 for an invalid
@@ -268,28 +352,42 @@ static int in_emoji_block(unsigned int cp) {
 #define EMOJI_ASTRAL_HI 0x1faffu
 #define EMOJI_PUA_BASE 0xe000u
 
+static int is_invisible_format_cp(unsigned int cp) {
+    return cp == 0x200c || cp == 0x200d || cp == 0x200e || cp == 0x200f ||
+           (cp >= 0xfe00 && cp <= 0xfe0f);
+}
+
 static int glyph_source(unsigned int cp) {
-    if (cp == 0x200d || (cp >= 0xfe00 && cp <= 0xfe0f)) return -1;
-    if (cp < 0x80) return 0; /* ASCII: never worth a lookup */
-    int have_main = g_face_main && FT_Get_Char_Index(g_face_main, cp);
-    int have_emoji = g_face_emoji && FT_Get_Char_Index(g_face_emoji, cp);
-    int src;
-    if (in_emoji_block(cp))
-        src = have_emoji ? 1 : have_main ? 0 : -1;
-    else
-        src = have_main ? 0 : have_emoji ? 1 : -1;
+    if (is_invisible_format_cp(cp)) return -1;
+    if (cp < 0x80) return VT_FAM_MAIN; /* ASCII: never worth a lookup */
+
+    int src = -1;
+    if (in_emoji_block(cp)) {
+        if (g_faces[VT_FAM_EMOJI] && FT_Get_Char_Index(g_faces[VT_FAM_EMOJI], cp))
+            src = VT_FAM_EMOJI;
+        else if (g_faces[VT_FAM_MAIN] && FT_Get_Char_Index(g_faces[VT_FAM_MAIN], cp))
+            src = VT_FAM_MAIN;
+    } else {
+        static const VtFontFamily order[] = {
+            VT_FAM_MAIN, VT_FAM_ARABIC, VT_FAM_DEVANAGARI,
+            VT_FAM_BENGALI, VT_FAM_CJK, VT_FAM_EMOJI
+        };
+        for (int i = 0; i < (int)(sizeof order / sizeof *order); i++) {
+            VtFontFamily f = order[i];
+            if (g_faces[f] && FT_Get_Char_Index(g_faces[f], cp)) {
+                src = (int)f;
+                break;
+            }
+        }
+    }
+
     /* Without coverage faces, fall back to a plain range guess. */
-    if (!g_face_main && !g_face_emoji) src = cp >= 0x1f000 ? 1 : 0;
-    /* vita2d's UTF-8 reader stops at three bytes: an astral code point it
-     * is handed comes out as four .notdef boxes. Only the emoji block has a
-     * PUA remap (text_runs), so every other astral code point — the 471
-     * mathematical letters and the like DejaVu covers, emoji tag characters
-     * — is dropped instead, which is also the right rendering for a
-     * monochrome subdivision-flag fallback. */
-    if (cp > 0xffff && !(src == 1 && cp >= EMOJI_ASTRAL_LO && cp <= EMOJI_ASTRAL_HI))
+    if (!g_faces[VT_FAM_MAIN] && !g_faces[VT_FAM_EMOJI])
+        src = cp >= 0x1f000 ? VT_FAM_EMOJI : VT_FAM_MAIN;
+
+    if (cp > 0xffff && !(src == VT_FAM_EMOJI && cp >= EMOJI_ASTRAL_LO && cp <= EMOJI_ASTRAL_HI))
         src = -1;
-    /* A code point neither font can draw is worth one line — it is the only
-     * way a missing glyph shows up other than a box on screen. */
+
     if (src < 0) {
         static unsigned int seen[24];
         static int seen_n;
@@ -297,7 +395,7 @@ static int glyph_source(unsigned int cp) {
             if (seen[i] == cp) return src;
         if (seen_n < (int)(sizeof seen / sizeof *seen)) {
             seen[seen_n++] = cp;
-            vt_log("ui: no glyph for U+%04X in either font", cp);
+            vt_log("ui: no glyph for U+%04X in any font", cp);
         }
     }
     return src;
@@ -351,7 +449,7 @@ static unsigned int drawable_cp(unsigned int cp, int *src) {
         cp = '0' + (cp - 0x1d7ce) % 10;
     }
     *src = glyph_source(cp);
-    if (*src < 0 && cp != 0x200d && !(cp >= 0xfe00 && cp <= 0xfe0f)) {
+    if (*src < 0 && !is_invisible_format_cp(cp)) {
         cp = PLACEHOLDER_CP;
         *src = glyph_source(cp);
     }
@@ -362,6 +460,8 @@ static unsigned int drawable_cp(unsigned int cp, int *src) {
  * never be measured with different metrics than it is drawn with. */
 static int text_runs(int x, int y, unsigned int color, VtFontSlot s,
                      const char *text, int draw) {
+    char shaped_buf[1024];
+    text = vt_text_shape_utf8(text, shaped_buf, sizeof shaped_buf);
     int px = g_font_px[s];
     int baseline = y + FONT_BASELINE(px);
     int cursor = x;
@@ -383,7 +483,7 @@ static int text_runs(int x, int y, unsigned int color, VtFontSlot s,
             if (next_src < 0) { p += next_len; continue; } /* drop, keep run */
             if (next_src != src) break;
             unsigned int draw_cp = next_cp;
-            if (src == 1 && next_cp >= EMOJI_ASTRAL_LO &&
+            if (src == VT_FAM_EMOJI && next_cp >= EMOJI_ASTRAL_LO &&
                 next_cp <= EMOJI_ASTRAL_HI)
                 draw_cp = EMOJI_PUA_BASE + (next_cp - EMOJI_ASTRAL_LO);
             n += (size_t)utf8_encode(run + n, draw_cp);
@@ -391,9 +491,8 @@ static int text_runs(int x, int y, unsigned int color, VtFontSlot s,
         }
         run[n] = '\0';
         if (!n) continue;
-        vita2d_font *f = src == 1 ? emoji_font(s) : g_fonts[s];
-        if (!f) f = g_fonts[s]; /* no emoji font: the box is still better
-                                 * than silently losing the character */
+        vita2d_font *f = family_font((VtFontFamily)src, s);
+        if (!f) f = g_fonts[s];
         if (draw) vita2d_font_draw_text(f, cursor, baseline, color, px, run);
         cursor += vita2d_font_text_width(f, px, run);
     }
@@ -746,9 +845,7 @@ int vt_ui_run_task(const char *label, VtTaskFn fn, void *arg,
         vt_ui_rect(cx, 275, 16, 4, VT_COLOR_ACCENT);
 
         if (!cancelled && cancel_flag) {
-            const char *c_txt = kick_tr("Toca para cancelar o acciona",
-                                        "Tap to cancel or press",
-                                        "Toque para cancelar ou pressione");
+            const char *c_txt = vt_str(S_TV_TAP_CANCEL);
             int tw = vt_ui_text_width(0.85f, c_txt);
             float cir_sz = 18.0f;
             float cir_w = vt_ui_btn_icon_width(VT_BTN_CIRCLE, cir_sz);

@@ -42,8 +42,8 @@ int main(void) {
         vt_decoder_init();
 
         if (!http_connected()) {
-            vt_ui_toast(kick_tr("Sin conexión a Internet", "No Internet connection", "Sem conexão à Internet"),
-                        kick_tr("Conéctate a una red Wi-Fi", "Connect to a Wi-Fi network", "Conecte-se a uma rede Wi-Fi"),
+            vt_ui_toast(vt_str(S_TV_NO_INET),
+                        vt_str(S_TV_CONNECT_WIFI),
                         180);
         } else if (twitch_auth_is_logged_in()) {
             const TwitchAuthUser *u = twitch_auth_get_user();
@@ -57,8 +57,8 @@ int main(void) {
 
         vt_thumbs_term();
     } else {
-        vt_ui_toast(kick_tr("Error al inicializar red", "Network init error", "Erro ao inicializar rede"),
-                    kick_tr("Comprueba el estado de red", "Check network status", "Verifique o status da rede"),
+        vt_ui_toast(vt_str(S_TV_NET_INIT_ERR),
+                    vt_str(S_TV_CHECK_NET_STATUS),
                     240);
     }
 
