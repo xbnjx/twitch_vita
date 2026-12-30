@@ -1,0 +1,164 @@
+--- a/libavcodec/vitadec_video.c	2026-12-30 12:32:44.090662129 -0300
++++ b/libavcodec/vitadec_video.c	2026-12-30 12:32:44.091208714 -0300
+@@ -45,7 +45,7 @@
+ void sceAvcdecSetDecodeMode(SceVideodecType type, SceInt32 mode);
+ void sceVideodecSetConfigInternal(SceVideodecType type, SceInt32 cfg);
+ 
+-void sceVideodecQueryMemSizeInternal(SceVideodecType type, SceVideodecQueryInitInfo *query, SceUInt32 *size);
++SceInt32 sceVideodecQueryMemSizeInternal(SceVideodecType type, SceVideodecQueryInitInfo *query, SceUInt32 *size);
+ SceInt32 sceAvcdecQueryDecoderMemSizeInternal(SceVideodecType type, SceAvcdecQueryDecoderInfo *query, SceAvcdecDecoderInfo *decoder);
+ 
+ SceInt32 sceVideodecInitLibraryWithUnmapMemInternal(SceVideodecType type, SceVideodecCtrl *ctrl, SceVideodecQueryInitInfo *query);
+@@ -147,6 +147,7 @@
+     void *decoder_ptr_output;
+     int decoder_picture_int;
+     int decode_au_error_logged;
++    int use_public_api;
+     SceAvcdecCtrl decoder_ctrl;
+     AVFrame *decoder_dr_frame;
+ 
+@@ -337,6 +338,7 @@
+     }
+     buffers_free(avctx);
+     av_frame_free(&ctx->decoder_dr_frame);
++    ctx->use_public_api = 0;
+     ctx->flags &= ~VITA_DECODE_VIDEO_FLAG_DECODER_READY;
+ }
+ 
+@@ -712,6 +714,7 @@
+     int ret = 0;
+     int ouput_buf_size = 0;
+     int codec_buf_size = 0;
++    int use_public_api = 0;
+ 
+     SceVideodecCtrl ctrl = {0};
+     SceAvcdecDecoderInfo di = {0};
+@@ -742,18 +745,20 @@
+     // dimension change and re-init the decoder in a loop.
+     {
+         int ref_frames = ctx->h264_ref_frames;
++        int internal_ok = 0;
+         for (;;) {
+             init.hwAvc.numOfRefFrames = ref_frames;
+             codec_buf_size = 0;
+-            sceVideodecQueryMemSizeInternal(SCE_VIDEODEC_TYPE_HW_AVCDEC, &init, &codec_buf_size);
+-            ret = 0;
++            ret = sceVideodecQueryMemSizeInternal(SCE_VIDEODEC_TYPE_HW_AVCDEC, &init, &codec_buf_size);
+             if (codec_buf_size > 0) {
+                 qdi.horizontal = init.hwAvc.horizontal;
+                 qdi.vertical = init.hwAvc.vertical;
+                 qdi.numOfRefFrames = init.hwAvc.numOfRefFrames;
+                 ret = sceAvcdecQueryDecoderMemSizeInternal(SCE_VIDEODEC_TYPE_HW_AVCDEC, &qdi, &di);
+-                if (ret == 0)
++                if (ret == 0) {
++                    internal_ok = 1;
+                     break;
++                }
+             }
+             // The level-derived pool was rejected; the declared count is
+             // what this hardware demonstrably accepted before the
+@@ -766,9 +771,43 @@
+                 ref_frames = ctx->h264_ref_frames_declared;
+                 continue;
+             }
+-            av_log(avctx, AV_LOG_ERROR, "vita_h264 init: query decoder memory failed (size=%d ret=0x%x)\n",
++            break;
++        }
++
++        if (!internal_ok) {
++            av_log(avctx, AV_LOG_WARNING,
++                "vita_h264 init: internal query failed (size=%d ret=0x%x), trying public SceVideodec\n",
+                 codec_buf_size, ret);
+-            goto fail;
++            use_public_api = 1;
++            codec_buf_size = 0;
++            ref_frames = ctx->h264_ref_frames;
++            for (;;) {
++                init.hwAvc.numOfRefFrames = ref_frames;
++                ret = sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC, &init.hwAvc);
++                if (ret == 0) {
++                    ctx->flags |= VITA_DECODE_VIDEO_FLAG_DONE_AVC_LIB;
++                    qdi.horizontal = init.hwAvc.horizontal;
++                    qdi.vertical = init.hwAvc.vertical;
++                    qdi.numOfRefFrames = init.hwAvc.numOfRefFrames;
++                    memset(&di, 0, sizeof(di));
++                    ret = sceAvcdecQueryDecoderMemSize(SCE_VIDEODEC_TYPE_HW_AVCDEC, &qdi, &di);
++                    if (ret == 0 && di.frameMemSize > 0)
++                        break;
++                    ctx->flags &= ~VITA_DECODE_VIDEO_FLAG_DONE_AVC_LIB;
++                    sceVideodecTermLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC);
++                }
++                if (ctx->h264_ref_frames_declared > 0 &&
++                    ref_frames > ctx->h264_ref_frames_declared) {
++                    av_log(avctx, AV_LOG_WARNING,
++                        "vita_h264 init: public %d-frame DPB rejected (ret=0x%x), retrying with declared %d\n",
++                        ref_frames, ret, ctx->h264_ref_frames_declared);
++                    ref_frames = ctx->h264_ref_frames_declared;
++                    continue;
++                }
++                av_log(avctx, AV_LOG_ERROR, "vita_h264 init: query decoder memory failed (size=%d ret=0x%x)\n",
++                    codec_buf_size, ret);
++                goto fail;
++            }
+         }
+     }
+ 
+@@ -791,23 +830,28 @@
+     if (!buffers_alloc(avctx, sizes, ptrs))
+         goto fail;
+ 
+-    ctrl.vaContext = ctx->decoder_vaddr_codec;
+-    ctrl.contextSize = codec_buf_size;
+-    ret = sceVideodecInitLibraryWithUnmapMemInternal(SCE_VIDEODEC_TYPE_HW_AVCDEC, &ctrl, &init);
+-    if (ret != 0) {
+-        av_log(avctx, AV_LOG_ERROR, "vita_h264 init: init library failed 0x%x\n", ret);
+-        goto fail;
++    if (!use_public_api) {
++        ctrl.vaContext = ctx->decoder_vaddr_codec;
++        ctrl.contextSize = codec_buf_size;
++        ret = sceVideodecInitLibraryWithUnmapMemInternal(SCE_VIDEODEC_TYPE_HW_AVCDEC, &ctrl, &init);
++        if (ret != 0) {
++            av_log(avctx, AV_LOG_ERROR, "vita_h264 init: init library failed 0x%x\n", ret);
++            goto fail;
++        }
++        ctx->flags |= VITA_DECODE_VIDEO_FLAG_DONE_AVC_LIB;
+     }
+-    ctx->flags |= VITA_DECODE_VIDEO_FLAG_DONE_AVC_LIB;
+ 
+     memset(&ctx->decoder_ctrl, 0, sizeof(SceAvcdecCtrl));
+     ctx->decoder_ctrl.frameBuf.pBuf = ptrs[VITA_DECODE_BUFFER_TYPE_FRAME];
+     ctx->decoder_ctrl.frameBuf.size = sizes[VITA_DECODE_BUFFER_TYPE_FRAME];
+-    ret = sceAvcdecCreateDecoderInternal(SCE_VIDEODEC_TYPE_HW_AVCDEC, &ctx->decoder_ctrl, &qdi);
++    ret = use_public_api
++        ? sceAvcdecCreateDecoder(SCE_VIDEODEC_TYPE_HW_AVCDEC, &ctx->decoder_ctrl, &qdi)
++        : sceAvcdecCreateDecoderInternal(SCE_VIDEODEC_TYPE_HW_AVCDEC, &ctx->decoder_ctrl, &qdi);
+     if (ret != 0) {
+         av_log(avctx, AV_LOG_ERROR, "vita_h264 init: create decoder failed: 0x%x\n", ret);
+         goto fail;
+     }
++    ctx->use_public_api = use_public_api;
+     ctx->flags |= VITA_DECODE_VIDEO_FLAG_DONE_DECODER;
+ 
+     ctx->flags |= VITA_DECODE_VIDEO_FLAG_DECODER_READY;
+@@ -1029,6 +1073,10 @@
+ 
+ decode:
+         ret = sceAvcdecDecodeAvailableSize(&ctx->decoder_ctrl);
++        if (ret < 0) {
++            av_log(avctx, AV_LOG_ERROR, "vita_h264 decode: available size failed 0x%x\n", ret);
++            return AVERROR_UNKNOWN;
++        }
+         if (ret < avpkt->size) {
+             buffer_full = 1;
+             au.es.pBuf = NULL;
+@@ -1039,7 +1087,9 @@
+             au.es.size = avpkt->size;
+         }
+ 
+-        ret = do_decode_au(avctx, &au, &ap, &buffer_full);
++        ret = ctx->use_public_api
++            ? sceAvcdecDecode(&ctx->decoder_ctrl, &au, &ap)
++            : do_decode_au(avctx, &au, &ap, &buffer_full);
+         if (ret == SCE_AVCDEC_ERROR_ES_BUFFER_FULL) {
+             buffer_full = 1;
+         } else if (ret < 0) {
